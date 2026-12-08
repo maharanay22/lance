@@ -302,7 +302,19 @@ impl AwsCredentialVendor {
             "Statement": statements
         });
 
-        policy.to_string()
+        // STS accepts only characters up to U+00FF in a session policy, so
+        // write any other character of a key as a JSON escape.
+        let mut ascii_policy = String::new();
+        for c in policy.to_string().chars() {
+            if c.is_ascii() {
+                ascii_policy.push(c);
+            } else {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    ascii_policy.push_str(&format!("\\u{:04x}", unit));
+                }
+            }
+        }
+        ascii_policy
     }
 
     /// Hash an API key using SHA-256 with salt (Polaris pattern).
@@ -724,6 +736,25 @@ mod tests {
         assert!(
             policy.contains("arn:aws:s3:::my-bucket/my data/t.lance/*"),
             "unexpected policy: {policy}"
+        );
+    }
+
+    /// STS rejects a session policy with characters above U+00FF, so they are
+    /// written as JSON escapes that still name the same key.
+    #[test]
+    fn test_build_policy_escapes_non_ascii_characters() {
+        let policy = AwsCredentialVendor::build_policy(
+            "my-bucket",
+            "my data/表/😀/t.lance",
+            VendedPermission::Read,
+        );
+        assert!(policy.is_ascii(), "unexpected policy: {policy}");
+        assert!(policy.contains(r"my data/\u8868/\ud83d\ude00/t.lance"));
+
+        let policy: serde_json::Value = serde_json::from_str(&policy).unwrap();
+        assert_eq!(
+            policy["Statement"][2]["Resource"],
+            "arn:aws:s3:::my-bucket/my data/表/😀/t.lance/*"
         );
     }
 
